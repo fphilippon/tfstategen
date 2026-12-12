@@ -1,0 +1,3 @@
+[
+  {"address": "aws_s3_bucket.existing", "id": "replace-with-existing-bucket-name"}
+]

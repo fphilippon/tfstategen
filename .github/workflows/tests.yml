@@ -1,0 +1,45 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  local:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - python: "3.10"
+            terraform: "1.4.7"
+          - python: "3.13"
+            terraform: "1.14.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ matrix.terraform }}
+          terraform_wrapper: false
+      - run: python -m pip install .
+      - run: tfstategen --version
+      - run: python -m unittest discover -s tests -v
+      - run: terraform fmt -check -recursive examples
+
+  cloud-mocks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.14.0"
+          terraform_wrapper: false
+      - name: Install Podman if needed
+        run: command -v podman || (sudo apt-get update && sudo apt-get install -y podman)
+      - run: sh tests/test_cloud_examples.sh

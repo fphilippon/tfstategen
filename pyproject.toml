@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tfstategen"
+dynamic = ["version"]
+description = "Recover Terraform state for existing infrastructure"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.scripts]
+tfstategen = "tfstategen.cli:main"
+
+[tool.setuptools]
+packages = ["tfstategen"]
+
+[tool.setuptools.dynamic]
+version = {attr = "tfstategen.__version__"}

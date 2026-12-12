@@ -1,0 +1,5 @@
+[
+  {"address": "terraform_data.root", "id": "root-marker"},
+  {"address": "module.marker[\"blue\"].terraform_data.this", "id": "blue-marker"},
+  {"address": "module.marker[\"green\"].terraform_data.this", "id": "green-marker"}
+]

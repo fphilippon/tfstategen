@@ -1,0 +1,6 @@
+[
+  {
+    "address": "azurerm_resource_group.existing",
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/existing-rg"
+  }
+]
