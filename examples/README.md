@@ -48,13 +48,13 @@ sh tests/test_cloud_examples.sh --aws-stack
 
 The [stack's main.tf](aws-stack/main.tf) configures private subnets, EC2 workers with encrypted volumes and IMDSv2, IAM policies and instance profiles, S3 bucket settings, SQS dead-letter routing, DynamoDB indexes and TTL, and log groups with retention. It uses resource references, dynamic blocks, `count`, and `for_each`.
 
-The [test](../tests/aws_stack_recovery.py) seeds existing objects with boto3 and starts recovery without any Terraform state. It combines AWS API discovery with explicit IDs for S3 child resources and the IAM role policy attachment. It checks every recovered address and ID, the root outputs, and a refreshed plan that exits 0. It then changes the queue visibility timeout in Moto and checks that a refreshed plan exits 2, proposes only that update, and preserves both the candidate and the queue's current setting.
+The [test](../tests/aws_stack_recovery.py) seeds existing objects with boto3 and runs `recover --verify` without a state file or import manifest. Recovery derives 12 IDs, including the S3 bucket settings and IAM role policy attachment. It discovers the other 10 through Moto, including the VPC, EC2 instances, and SQS queues. The test checks every recovered address and ID, the root outputs, and a refreshed plan that exits 0. It then changes the queue visibility timeout in Moto and checks that a refreshed plan exits 2, proposes only that update, and preserves both the candidate and the queue's current setting.
 
 To adapt the test for your own configuration, copy your Terraform root and provider lock file to a test fixture. Seed Moto independently with the names, attributes, and relationships described by your Terraform inputs. Pass fixture-generated inputs, such as the AMI ID, and supply explicit import IDs for types outside the discovery catalog. Route each AWS service to Moto using the test provider override. This runner uses fake credentials and a container with external networking disabled during recovery. If a provider read is missing from Moto, extend the mock response for that API so the refreshed plan can check the corresponding configuration.
 
 ## Cloud examples
 
-Use an existing resource and authenticate for the account, project, or subscription that owns it. Set the same Terraform variables as the existing deployment. tfstategen reads the object through the configured provider and derives its import ID from the lookup. These samples pin provider versions for reproducibility.
+Use an existing resource and authenticate for the account, project, or subscription that owns it. Set the same Terraform variables as the existing deployment. tfstategen derives the import ID from the configuration when it can and looks it up through the provider otherwise. These samples pin provider versions for reproducibility.
 
 ### AWS S3 bucket
 
@@ -108,7 +108,7 @@ To keep and inspect the candidate, run `python3 -m tfstategen recover --config-d
 
 The same recovery command discovers supported resources inside nested modules, including indexed addresses such as `module.tenant["west"].module.shard[0].aws_s3_bucket.keyed["logs"]`. Configure providers in the root module and let child modules inherit them or pass aliases through the module's `providers` map. Legacy modules that declare their own provider configurations may need explicit IDs.
 
-For a mixed stack, add `--imports path/to/imports.local.json --discover` to the recovery command. Use the manifest for resources such as S3 bucket versioning or an Azure management lock. The recovery retries dependent imports after resolving their prerequisites.
+For a mixed stack, add `--imports path/to/imports.local.json --discover` to the recovery command. Use the manifest for resources such as an Azure management lock or when a matching ID needs an explicit override. Recovery can derive an S3 versioning import ID from the bucket name and retries dependent imports after recovering their prerequisites.
 
 Run `sh tests/test_cloud_examples.sh` for the pinned provider schema checks and mocked recoveries. The suite covers all catalog rules and stacks with dependencies such as an Azure virtual network that needs its resource group.
 

@@ -9,9 +9,9 @@ usage() {
 
 cloud=${1:-}
 case "$cloud" in
-  aws) expected=aws_s3_bucket.existing ;;
-  gcp) expected=google_storage_bucket.existing ;;
-  azure) expected=azurerm_resource_group.existing ;;
+  aws) expected="Derived aws_s3_bucket.existing" ;;
+  gcp) expected="Discovered google_storage_bucket.existing" ;;
+  azure) expected="Discovered azurerm_resource_group.existing" ;;
   *) usage ;;
 esac
 shift
@@ -34,5 +34,5 @@ cp "$repo/examples/$cloud/main.tf" "$repo/examples/$cloud/.terraform.lock.hcl" "
 cd "$repo"
 output=$(python3 -m tfstategen recover --config-dir "$work" --verify "$@")
 printf '%s\n' "$output"
-printf '%s\n' "$output" | grep -Fq "Discovered $expected -> "
+printf '%s\n' "$output" | grep -Fq "$expected -> "
 printf 'PASS %s live recovery\n' "$cloud"

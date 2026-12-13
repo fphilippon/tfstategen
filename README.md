@@ -57,9 +57,11 @@ tfstategen recover --config-dir /path/to/infra --verify
 | `2` | The candidate was saved. Review the proposed changes before restoring. |
 | `1` | Recovery or verification failed before publication. |
 
-## Discovery and manual imports
+## Automatic and manual import IDs
 
-Automatic discovery covers [77 AWS, Google Cloud, and Azure resource types](tfstategen/catalog.py), including instances inside nested modules and resources using `count` or `for_each`. Supply explicit IDs for types outside the catalog or resources without a unique match.
+For [19 AWS resource types](tfstategen/catalog.py), tfstategen can derive deterministic IDs from Terraform's evaluated configuration. An S3 bucket can use its configured name, while a VPC needs a provider lookup to find its assigned ID. The CLI reports those paths as `Derived` and `Discovered`. Terraform reads the existing objects during import in both cases.
+
+The [lookup catalog](tfstategen/catalog.py) covers 77 AWS, Google Cloud, and Azure resource types. Automatic recovery supports nested modules, `count`, and `for_each`. Supply explicit IDs for resources without a supported derivation or a unique lookup match.
 
 Save the full Terraform addresses and provider import IDs in `imports.local.json`.
 
@@ -74,7 +76,7 @@ tfstategen recover --config-dir /path/to/infra \
   --imports imports.local.json --discover --verify
 ```
 
-Explicit IDs take precedence. Omit `--discover` to import only those entries. Terraform 1.5+ enables targeted import plans when unknown instance keys block recovery. If resource matching is still unresolved, generate a report and draft import IDs from a supplied inventory. [Reconciliation guide](examples/README.md#reconcile-unresolved-resources)
+Explicit IDs take precedence. With a manifest, `--discover` enables derivation and lookup for the remaining resources. Omit it to import only the manifest entries. Terraform 1.5+ enables targeted import plans when unknown instance keys block recovery. If resource matching is still unresolved, generate a report and draft import IDs from a supplied inventory. [Reconciliation guide](examples/README.md#reconcile-unresolved-resources)
 
 | Option | Use it when |
 | --- | --- |
@@ -96,7 +98,7 @@ Imports recover what providers can read. Historical lineage, serial history, and
 ## Examples and tests
 
 - [Cloud examples](examples/README.md#cloud-examples) walk through AWS, Google Cloud, and Azure recovery.
-- [Large AWS stack](examples/README.md#large-aws-stack-with-moto) shows how to seed 22 linked resource instances in Moto, recover them, verify a no-change plan, and detect deliberate drift.
+- [Large AWS stack](examples/README.md#large-aws-stack-with-moto) recovers 22 linked resource instances without a manifest, verifies a no-change plan, and detects deliberate drift.
 
 | Run | Command |
 | --- | --- |

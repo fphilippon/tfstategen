@@ -1,4 +1,5 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import tempfile
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
-from .catalog import LOOKUPS
+from .catalog import IMPORT_IDS, LOOKUPS, S3_BUCKET_IMPORTS
 
 INSTANCE_KEY = re.compile(r'\[(?:[0-9]+|"(?:[^"\\]|\\.)*")\]')
 GRAPH_EDGE = re.compile(r'^\s*("(?:[^"\\]|\\.)*") -> ("(?:[^"\\]|\\.)*")')
@@ -38,6 +39,13 @@ class RecoveryBlocked(RecoveryError):
 
 class VerificationChanges(RecoveryError):
     """Terraform proposed changes and the candidate was saved for review."""
+
+
+@dataclass(frozen=True)
+class AutomaticImport:
+    address: str
+    import_id: str
+    derived: bool = False
 
 
 def load_imports(path: Path) -> list[tuple[str, str]]:
@@ -188,9 +196,17 @@ def discovery_identity(resource_type: str, import_id: str, scope: str = "") -> t
         import_id = import_id.rsplit("/", 1)[-1]
     if resource_type.startswith("azurerm_"):
         import_id = import_id.lower()
-    if not resource_type.startswith("aws_") or resource_type == "aws_s3_bucket" or import_id.startswith("arn:"):
+    if resource_type in S3_BUCKET_IMPORTS:
+        import_id = import_id.split(",", 1)[0]
+    if not resource_type.startswith("aws_") or resource_type in S3_BUCKET_IMPORTS or import_id.startswith("arn:"):
         scope = ""
     return resource_type, import_id, scope
+
+
+def register_identity(identities: dict, identity: tuple[str, str, str], address: str) -> None:
+    other = identities.setdefault(identity, address)
+    if other != address:
+        raise RecoveryError(f"Multiple Terraform addresses match the same object at {other} and {address}.")
 
 
 def uses_aws_arn(resource_type: str) -> bool:
@@ -273,7 +289,7 @@ def literal(value):
 def discover_imports(
     terraform: str, root: Path, state: Path, environment: dict[str, str], variables: list[str],
     imported: dict, reserved: set[str],
-) -> tuple[list[tuple[str, str]], list[dict]]:
+) -> tuple[list[AutomaticImport], list[dict]]:
     def plan(label: str, targets: list[str] | None = None) -> dict:
         return plan_state(terraform, root, state, environment, variables,
                           state.parent / f"{label}.tfplan", targets)
@@ -318,15 +334,16 @@ def discover_imports(
         resource_type = resource["type"]
         values = resource["values"]
         import_id = values.get("id")
-        if resource_type in LOOKUPS and isinstance(import_id, str) and import_id:
-            local = declarations.get(INSTANCE_KEY.sub("", address), {})
+        rule = IMPORT_IDS.get(resource_type)
+        if (resource_type in LOOKUPS or rule) and isinstance(import_id, str) and import_id:
+            scope = declarations.get(INSTANCE_KEY.sub("", address), {}).get("provider_config_key", "")
             remote_id = (values.get("arn") or import_id) if uses_aws_arn(resource_type) else import_id
-            identity = discovery_identity(resource_type, remote_id, local.get("provider_config_key", ""))
-            if identity in identities:
-                raise RecoveryError(f"Multiple Terraform addresses match the same object at {address}.")
-            identities[identity] = address
+            register_identity(identities, discovery_identity(resource_type, remote_id, scope), address)
+            if rule and (derived_id := rule.derive(values, {})):
+                register_identity(identities, discovery_identity(resource_type, derived_id, scope), address)
     prefix = f"tfstategen_{uuid4().hex}"
     targets = []
+    imports = []
 
     for change in desired.get("resource_changes", []):
         if change["mode"] != "managed" or change["address"] in imported or change["address"] in reserved:
@@ -335,7 +352,8 @@ def discover_imports(
         resource_type = change["type"]
         values = change["change"]["after"]
         lookup = LOOKUPS.get(resource_type)
-        if lookup is None or values is None:
+        rule = IMPORT_IDS.get(resource_type)
+        if (lookup is None and rule is None) or values is None:
             hint = next((values.get(key) for key in ("name", "bucket", "identifier")
                          if values and isinstance(values.get(key), str)), None)
             issues.append(record_issue(address, resource_type,
@@ -353,9 +371,23 @@ def discover_imports(
         declaration = declarations.get(declaration_address)
         if declaration is None:
             raise RecoveryError(f"Terraform could not identify the resource declaration for {address}.")
+        provider_key = declaration["provider_config_key"]
+        if rule is not None:
+            unknown = change["change"].get("after_unknown", {})
+            import_id = rule.derive(values, unknown) if isinstance(unknown, dict) else None
+            if import_id:
+                register_identity(identities, discovery_identity(resource_type, import_id, provider_key), address)
+                imports.append(AutomaticImport(address, import_id, derived=True))
+                continue
+        if lookup is None:
+            hint = next((values.get(key) for key in rule.required if isinstance(values.get(key), str)), None)
+            issues.append(record_issue(address, resource_type,
+                          f"Terraform could not evaluate the import ID fields for {address}. "
+                          "Supply its import ID with --imports.", hint))
+            continue
         hint = next((values.get(key) for key in lookup.required.values() if isinstance(values.get(key), str)), None)
         try:
-            provider_ref = discovery_provider(providers, declaration["provider_config_key"], address)
+            provider_ref = discovery_provider(providers, provider_key, address)
         except RecoveryError as error:
             issues.append(record_issue(address, resource_type, str(error), hint))
             continue
@@ -392,7 +424,7 @@ def discover_imports(
                 project_number=f"${{data.google_project.{name}.number}}",
                 bucket_project_number=f"${{{reference}.project_number}}",
             )
-        targets.append((address, resource_type, name, data, result, hint, declaration["provider_config_key"]))
+        targets.append((address, resource_type, name, data, result, hint, provider_key))
 
     lookup_file = root / f"{prefix}.tf.json"
     discovered = {}
@@ -429,7 +461,6 @@ def discover_imports(
         finally:
             lookup_file.unlink()
     failed = {issue["address"] for issue in issues}
-    imports = []
     for address, resource_type, name, _, _, hint, provider_key in targets:
         if address in failed:
             continue
@@ -448,12 +479,8 @@ def discover_imports(
                           f"The provider did not return exactly one import ID for {address}.", hint))
             continue
         identity = discovery_identity(resource_type, resource.get("arn") or import_id, provider_key)
-        if identity in identities:
-            raise RecoveryError(
-                f"Multiple Terraform addresses match the same object at {identities[identity]} and {address}."
-            )
-        identities[identity] = address
-        imports.append((address, import_id))
+        register_identity(identities, identity, address)
+        imports.append(AutomaticImport(address, import_id))
     return imports, issues
 
 
@@ -528,6 +555,7 @@ def recover(
     *,
     discover: bool = False,
     verify: bool = False,
+    on_automatic_import: Callable[[AutomaticImport], None] | None = None,
 ) -> list[tuple[str, str]]:
     if not config.is_dir() or not config.is_relative_to(project):
         raise RecoveryError("The Terraform configuration must be a directory inside the project.")
@@ -610,13 +638,14 @@ def recover(
                     terraform, root, state, environment, variables, imported, set(pending)
                 )
                 issues.extend(discovery_issues)
-                for address, import_id in ready:
-                    blocked = import_entry(address, import_id)
+                for entry in ready:
+                    address = entry.address
+                    blocked = import_entry(address, entry.import_id)
                     if blocked:
                         resource_type = INSTANCE_KEY.sub("", address).split(".")[-2]
                         issues.append(record_issue(address, resource_type, blocked))
                     else:
-                        automatic.append((address, import_id))
+                        automatic.append(entry)
                         progressed = True
                 if not imported and not progressed and not issues:
                     raise RecoveryError("No managed resource instances were found for discovery.")
@@ -624,7 +653,17 @@ def recover(
                 break
             if not progressed:
                 raise RecoveryBlocked(issues)
-        recovered = manual + automatic
+        recovered = manual + [(entry.address, entry.import_id) for entry in automatic]
+
+        if any(entry.derived for entry in automatic):
+            # Provider ARNs can reveal duplicate bindings through different aliases
+            # once Terraform has read the objects addressed by derived names.
+            identities = {}
+            for address, resource in inspect_state(terraform, root, environment, state).items():
+                values = resource["values"]
+                arn = values.get("arn")
+                if resource["type"] in IMPORT_IDS and arn:
+                    register_identity(identities, discovery_identity(resource["type"], arn), address)
 
         listed = run_terraform(terraform, root, environment,
                                ["state", "list", f"-state={state}"], "State verification")
@@ -635,4 +674,7 @@ def recover(
         publish_state(state, output)
         if not clean:
             raise VerificationChanges(f"Refreshed plan proposes changes. Candidate saved for review at {output}")
+    if on_automatic_import is not None:
+        for entry in automatic:
+            on_automatic_import(entry)
     return recovered

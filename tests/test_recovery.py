@@ -8,12 +8,30 @@ import sys
 import tempfile
 import unittest
 
+from tfstategen.catalog import IMPORT_IDS
 from tfstategen.recovery import RecoveryError, load_imports, publish_state
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 EXAMPLES = REPOSITORY / "examples"
 TERRAFORM = shutil.which("terraform")
+
+
+class ImportIDTests(unittest.TestCase):
+    def test_s3_import_id_respects_the_expected_owner(self):
+        rule = IMPORT_IDS["aws_s3_bucket_versioning"]
+        bucket = {"bucket": "existing-logs"}
+        self.assertEqual(rule.derive(bucket, {}), "existing-logs")
+        self.assertEqual(rule.derive({**bucket, "expected_bucket_owner": "123456789012"}, {}),
+                         "existing-logs,123456789012")
+        self.assertIsNone(rule.derive(bucket, {"expected_bucket_owner": True}))
+        self.assertIsNone(rule.derive(bucket, {"bucket": True}))
+
+    def test_iam_attachment_requires_both_identity_fields(self):
+        rule = IMPORT_IDS["aws_iam_role_policy_attachment"]
+        policy = "arn:aws:iam::123456789012:policy/artifacts"
+        self.assertIsNone(rule.derive({"role": "worker"}, {}))
+        self.assertEqual(rule.derive({"role": "worker", "policy_arn": policy}, {}), f"worker/{policy}")
 
 
 class ManifestTests(unittest.TestCase):

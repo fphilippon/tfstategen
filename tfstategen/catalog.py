@@ -12,6 +12,50 @@ class Lookup:
     arguments: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class ImportID:
+    required: tuple[str, ...]
+    separator: str = "/"
+    optional: tuple[str, ...] = ()
+
+    def derive(self, values: dict, unknown: dict) -> str | None:
+        if any(unknown.get(name) for name in (*self.required, *self.optional)):
+            return None
+        parts = [values.get(name) for name in self.required]
+        parts.extend(values[name] for name in self.optional if values.get(name) not in (None, ""))
+        if all(isinstance(part, str) and part.strip() and "\0" not in part for part in parts):
+            return self.separator.join(parts)
+        return None
+
+
+S3_BUCKET_IMPORTS = {
+    "aws_s3_bucket", "aws_s3_bucket_ownership_controls", "aws_s3_bucket_public_access_block",
+    "aws_s3_bucket_server_side_encryption_configuration", "aws_s3_bucket_versioning",
+}
+
+# Terraform import IDs that can be formed from evaluated configuration values
+# alone. Leave provider-assigned IDs and IDs that need a scope lookup to LOOKUPS.
+IMPORT_IDS = {
+    **{kind: ImportID(("bucket",)) for kind in S3_BUCKET_IMPORTS},
+    "aws_s3_bucket_server_side_encryption_configuration": ImportID(("bucket",), ",", ("expected_bucket_owner",)),
+    "aws_s3_bucket_versioning": ImportID(("bucket",), ",", ("expected_bucket_owner",)),
+    "aws_cloudwatch_log_group": ImportID(("name",)),
+    "aws_db_instance": ImportID(("identifier",)),
+    "aws_dynamodb_table": ImportID(("name",)),
+    "aws_ecr_repository": ImportID(("name",)),
+    "aws_ecs_cluster": ImportID(("name",)),
+    "aws_eks_cluster": ImportID(("name",)),
+    "aws_iam_group": ImportID(("name",)),
+    "aws_iam_instance_profile": ImportID(("name",)),
+    "aws_iam_role": ImportID(("name",)),
+    "aws_iam_role_policy_attachment": ImportID(("role", "policy_arn")),
+    "aws_iam_user": ImportID(("name",)),
+    "aws_kms_alias": ImportID(("name",)),
+    "aws_lambda_function": ImportID(("function_name",)),
+    "aws_rds_cluster": ImportID(("cluster_identifier",)),
+}
+
+
 def named(field_name: str = "name", identity: str = "{ref}.id") -> Lookup:
     return Lookup({field_name: field_name}, identity=identity)
 

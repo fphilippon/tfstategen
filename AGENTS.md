@@ -5,7 +5,7 @@ tfstategen rebuilds a local candidate Terraform state from existing infrastructu
 ## Recovery
 
 - Keep the deployment's Terraform configuration, workspace, input variables, and provider lock file available to recovery. Run Terraform in a temporary project copy with a local backend.
-- Match existing objects by provider-backed lookups. Preserve full instance addresses, including module and resource keys. Explicit manifest IDs take precedence over discovery.
+- Derive import IDs only from known values and documented provider formats. Use provider-backed lookups for the remaining resources. Preserve full instance addresses, including module and resource keys. Explicit manifest IDs take precedence.
 - Retry dependencies as their identities become available. Terraform 1.5+ can recover prerequisites from targeted import plans when unknown keys block normal imports.
 - Treat reconciliation output as a draft for review. Match identities within their provider scope and require explicit input when the evidence is ambiguous.
 - Publish a complete candidate atomically and protect an existing destination. `recover --verify` writes root outputs using an isolated refresh-only plan and checks a normal refreshed plan. Exit 2 means the candidate was saved with proposed changes for review.

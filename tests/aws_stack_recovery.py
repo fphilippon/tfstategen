@@ -163,37 +163,35 @@ def seed_stack(endpoint):
         "aws_vpc.main": vpc, "aws_security_group.workers": group,
         **{f'aws_subnet.private["{key}"]': value for key, value in subnets.items()},
         **{f'aws_instance.worker["{key}"]': value for key, value in workers.items()},
-        "aws_iam_role.worker": ROLE, "aws_iam_instance_profile.worker": ROLE,
-        "aws_iam_policy.artifact_read": policy, "aws_s3_bucket.artifacts": BUCKET,
+        "aws_iam_policy.artifact_read": policy,
         "aws_sqs_queue.dead_letter": dead_letter, QUEUE_ADDRESS: jobs,
-        "aws_dynamodb_table.jobs": JOBS, **log_groups,
     }
-    # The versioning key becomes available only after recovery discovers the bucket.
-    manual = {
+    derived = {
+        "aws_s3_bucket.artifacts": BUCKET,
+        "aws_iam_role.worker": ROLE, "aws_iam_instance_profile.worker": ROLE,
+        "aws_dynamodb_table.jobs": JOBS, **log_groups,
+        # Terraform can expand the versioning key after the bucket is imported.
         f'aws_s3_bucket_versioning.artifacts["{BUCKET}"]': BUCKET,
         "aws_s3_bucket_server_side_encryption_configuration.artifacts": BUCKET,
         "aws_s3_bucket_public_access_block.artifacts": BUCKET,
         "aws_s3_bucket_ownership_controls.artifacts": BUCKET,
         "aws_iam_role_policy_attachment.artifact_read": f"{ROLE}/{policy}",
     }
-    state_ids = {**discovered, **manual, "aws_iam_role_policy_attachment.artifact_read": f"{ROLE}-{policy}"}
-    return ami, workers, sqs, discovered, manual, state_ids
+    state_ids = {**discovered, **derived, "aws_iam_role_policy_attachment.artifact_read": f"{ROLE}-{policy}"}
+    return ami, workers, sqs, discovered, derived, state_ids
 
 
 def recover_stack(work, rc, lock, settings, seed):
-    ami, workers, sqs, discovered, manual, state_ids = seed
+    ami, workers, sqs, discovered, derived, state_ids = seed
     config = work / "stack"
     shutil.copytree(ROOT / "examples" / "aws-stack", config)
     shutil.copyfile(lock, config / ".terraform.lock.hcl")
     (config / "mock_override.tf.json").write_text(json.dumps({"provider": {"aws": settings}}))
-    manifest = work / "imports.local.json"
-    manifest.write_text(json.dumps([{"address": address, "id": value} for address, value in manual.items()]))
     env = {**environment(work, rc), "TF_VAR_ami_id": ami}
     state = config / "recovered.tfstate"
     assert not list(config.glob("*.tfstate*"))
     recovery = run([
-        sys.executable, "-m", "tfstategen", "recover", "--config-dir", str(config),
-        "--imports", str(manifest), "--discover", "--verify",
+        sys.executable, "-m", "tfstategen", "recover", "--config-dir", str(config), "--verify",
     ], ROOT, env, timeout=600)
     assert recovery.returncode in (0, 2), recovery.stdout + recovery.stderr
 
@@ -204,6 +202,9 @@ def recover_stack(work, rc, lock, settings, seed):
     assert {line for line in recovery.stdout.splitlines() if line.startswith("Discovered ")} == {
         f"Discovered {address} -> {import_id}" for address, import_id in discovered.items()
     }, recovery.stdout
+    assert {line for line in recovery.stdout.splitlines() if line.startswith("Derived ")} == {
+        f"Derived {address} -> {import_id}" for address, import_id in derived.items()
+    }, recovery.stdout
     assert "Verified refreshed Terraform plan has no changes" in recovery.stdout, recovery.stdout
 
     shown = json.loads(check(["terraform", "show", "-json", str(state)], config, env))["values"]
@@ -213,7 +214,7 @@ def recover_stack(work, rc, lock, settings, seed):
     assert shown["outputs"]["worker_ids"]["value"] == workers, shown["outputs"]
     assert shown["outputs"]["job_queue_url"]["value"] == discovered[QUEUE_ADDRESS], shown["outputs"]
     print(f"PASS AWS stack: {len(observed)} recovered instances with exact IDs and a no-change plan "
-          f"({len(discovered)} discovered, {len(manual)} explicit)", flush=True)
+          f"({len(derived)} derived, {len(discovered)} discovered)", flush=True)
 
     original_state = state.read_bytes()
     sqs.set_queue_attributes(QueueUrl=discovered[QUEUE_ADDRESS], Attributes={"VisibilityTimeout": "180"})

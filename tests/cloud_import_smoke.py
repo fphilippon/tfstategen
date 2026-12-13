@@ -485,12 +485,14 @@ def test_cloud(parent, cloud, scenario):
                          for address, name in expected.items()}
             for address, state_id in state_ids.items():
                 import_id = f"{PROJECT}/{state_id}" if cloud == "gcp" else state_id
-                assert f"Discovered {address} -> {import_id}" in recovery, recovery
+                source = "Derived" if cloud == "aws" else "Discovered"
+                assert f"{source} {address} -> {import_id}" in recovery.splitlines(), recovery
             for address, (import_id, state_id) in additional.items():
-                assert f"Discovered {address} -> {import_id}" in recovery, recovery
+                source = "Derived" if cloud == "aws" else "Discovered"
+                assert f"{source} {address} -> {import_id}" in recovery.splitlines(), recovery
                 state_ids[address] = state_id
             for address, (_, state_id) in manual.items():
-                assert f"Discovered {address} ->" not in recovery, recovery
+                assert not any(f"{source} {address} ->" in recovery for source in ("Derived", "Discovered")), recovery
                 state_ids[address] = state_id
             check(["terraform", "init", "-input=false", "-no-color"], config, environment)
             if scenario == "coverage":

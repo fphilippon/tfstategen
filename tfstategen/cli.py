@@ -22,7 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     recovery.add_argument("--imports", type=Path, metavar="FILE",
                           help="Import the resource IDs supplied in a JSON manifest")
     recovery.add_argument("--discover", action="store_true",
-                          help="Discover remaining resources after importing a manifest")
+                          help="Derive or look up import IDs for resources outside the manifest")
     recovery.add_argument("--output", type=Path, metavar="FILE",
                           help="New state file (default: recovered.tfstate in the root module)")
     recovery.add_argument("--var-file", type=Path, action="append", default=[], metavar="FILE",
@@ -58,11 +58,13 @@ def main(argv: list[str] | None = None) -> int:
     # Resolve the parent while preserving a possible symlink at the output.
     output = args.output or config / "recovered.tfstate"
     output = output.parent.resolve() / output.name
+
+    automatic = []
     try:
         imports = load_imports(args.imports) if args.imports else None
         var_files = [path.resolve(strict=True) for path in args.var_file]
-        recovered = recover(config, project, imports, output, var_files, args.workspace,
-                            discover=args.discover, verify=args.verify)
+        recover(config, project, imports, output, var_files, args.workspace,
+                discover=args.discover, verify=args.verify, on_automatic_import=automatic.append)
     except VerificationChanges as error:
         print(f"tfstategen: {error}", file=sys.stderr)
         return 2
@@ -83,8 +85,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("tfstategen: interrupted", file=sys.stderr)
         return 130
-    for address, import_id in recovered[len(imports or []):]:
-        print(f"Discovered {address} -> {import_id}")
+    for entry in automatic:
+        source = "Derived" if entry.derived else "Discovered"
+        print(f"{source} {entry.address} -> {entry.import_id}")
     if args.verify:
         print("Verified refreshed Terraform plan has no changes")
     print(f"Recovered state written to {output}")
