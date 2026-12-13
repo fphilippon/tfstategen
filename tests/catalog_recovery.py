@@ -25,6 +25,7 @@ from cloud_import_smoke import (
 
 sys.path.insert(0, str(ROOT))
 from tfstategen.catalog import IMPORT_IDS, LOOKUPS
+from tfstategen.recovery import derive_import_id
 
 
 PROVIDERS = {"aws": "aws", "gcp": "google", "azure": "azurerm"}
@@ -166,9 +167,13 @@ def run_case(work, cloud, resource_type, case, settings, rc, lock):
     state = config / "recovered.tfstate"
     address = resource_type + ".fixture"
     if rule := IMPORT_IDS.get(resource_type):
-        assert rule.derive(case.config, {}) == case.import_id, resource_type
+        provider_config = {"expressions": {
+            key: {"constant_value": settings[key]} for key in ("project", "subscription_id") if key in settings
+        }}
+        declaration = {"expressions": dict.fromkeys(case.config)}
+        assert derive_import_id(rule, case.config, {}, declaration, provider_config) == case.import_id, resource_type
     # Keep exercising each provider data source even where recovery can now
-    # derive the import ID directly. The AWS stack test covers the normal CLI.
+    # derive the import ID directly. The smoke and AWS stack tests cover the normal CLI.
     output = check([
         sys.executable, "-c",
         "from tfstategen.catalog import IMPORT_IDS; IMPORT_IDS.clear(); "

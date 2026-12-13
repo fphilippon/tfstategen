@@ -10,7 +10,7 @@ import tempfile
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
-from .catalog import IMPORT_IDS, LOOKUPS, S3_BUCKET_IMPORTS
+from .catalog import IMPORT_IDS, LOOKUPS, S3_BUCKET_IMPORTS, ImportID
 
 INSTANCE_KEY = re.compile(r'\[(?:[0-9]+|"(?:[^"\\]|\\.)*")\]')
 GRAPH_EDGE = re.compile(r'^\s*("(?:[^"\\]|\\.)*") -> ("(?:[^"\\]|\\.)*")')
@@ -286,6 +286,19 @@ def literal(value):
     return value
 
 
+def derive_import_id(rule: ImportID, values: dict, unknown: dict, declaration: dict,
+                     provider_config: dict) -> str | None:
+    scope = rule.provider_scope
+    if scope and scope not in declaration.get("expressions", {}) and (not values.get(scope) or unknown.get(scope)):
+        # A provider expression's references alone do not describe the expression.
+        # Only Terraform-reported constants can substitute for unavailable values.
+        expression = provider_config.get("expressions", {}).get(scope, {})
+        if "constant_value" in expression:
+            values = {**values, scope: expression["constant_value"]}
+            unknown = {**unknown, scope: False}
+    return rule.derive(values, unknown)
+
+
 def discover_imports(
     terraform: str, root: Path, state: Path, environment: dict[str, str], variables: list[str],
     imported: dict, reserved: set[str],
@@ -374,7 +387,8 @@ def discover_imports(
         provider_key = declaration["provider_config_key"]
         if rule is not None:
             unknown = change["change"].get("after_unknown", {})
-            import_id = rule.derive(values, unknown) if isinstance(unknown, dict) else None
+            import_id = (derive_import_id(rule, values, unknown, declaration, providers.get(provider_key, {}))
+                         if isinstance(unknown, dict) else None)
             if import_id:
                 register_identity(identities, discovery_identity(resource_type, import_id, provider_key), address)
                 imports.append(AutomaticImport(address, import_id, derived=True))

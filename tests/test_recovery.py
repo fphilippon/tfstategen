@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from tfstategen.catalog import IMPORT_IDS
-from tfstategen.recovery import RecoveryError, load_imports, publish_state
+from tfstategen.recovery import RecoveryError, derive_import_id, load_imports, publish_state
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -32,6 +32,27 @@ class ImportIDTests(unittest.TestCase):
         policy = "arn:aws:iam::123456789012:policy/artifacts"
         self.assertIsNone(rule.derive({"role": "worker"}, {}))
         self.assertEqual(rule.derive({"role": "worker", "policy_arn": policy}, {}), f"worker/{policy}")
+
+    def test_google_project_from_resource_takes_precedence_over_provider(self):
+        rule = IMPORT_IDS["google_compute_network"]
+        provider = {"expressions": {"project": {"constant_value": "default-project"}}}
+        values = {"name": "worker-network", "project": "resource-project"}
+        self.assertEqual(derive_import_id(rule, values, {}, {}, provider),
+                         "projects/resource-project/global/networks/worker-network")
+        declaration = {"expressions": {"project": {"references": ["var.project"]}}}
+        self.assertIsNone(derive_import_id(rule, {"name": "worker-network"}, {"project": True},
+                                          declaration, provider))
+
+    def test_azure_subscription_requires_a_known_provider_scope(self):
+        rule = IMPORT_IDS["azurerm_subnet"]
+        subnet = {"resource_group_name": "workers", "virtual_network_name": "private", "name": "backend"}
+        subscription = "11111111-1111-4111-8111-111111111111"
+        provider = {"expressions": {"subscription_id": {"constant_value": subscription}}}
+        self.assertEqual(derive_import_id(rule, subnet, {}, {}, provider),
+                         f"/subscriptions/{subscription}/resourceGroups/workers/providers/"
+                         "Microsoft.Network/virtualNetworks/private/subnets/backend")
+        provider["expressions"]["subscription_id"] = {"references": ["var.subscription"]}
+        self.assertIsNone(derive_import_id(rule, subnet, {}, {}, provider))
 
 
 class ManifestTests(unittest.TestCase):

@@ -59,7 +59,7 @@ tfstategen recover --config-dir /path/to/infra --verify
 
 ## Automatic and manual import IDs
 
-For [19 AWS resource types](tfstategen/catalog.py), tfstategen can derive deterministic IDs from Terraform's evaluated configuration. An S3 bucket can use its configured name, while a VPC needs a provider lookup to find its assigned ID. The CLI reports those paths as `Derived` and `Discovered`. Terraform reads the existing objects during import in both cases.
+tfstategen can derive import IDs for [69 resource types](tfstategen/catalog.py) across AWS, Google Cloud, and Azure. It can use an S3 bucket's configured name or build a full Google Cloud or Azure ID when the project or subscription is known. Resources such as AWS VPCs still use a provider lookup to find their assigned IDs. The CLI reports these paths as `Derived` and `Discovered`. Terraform reads the existing objects during import in both cases.
 
 The [lookup catalog](tfstategen/catalog.py) covers 77 AWS, Google Cloud, and Azure resource types. Automatic recovery supports nested modules, `count`, and `for_each`. Supply explicit IDs for resources without a supported derivation or a unique lookup match.
 

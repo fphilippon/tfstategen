@@ -82,6 +82,8 @@ export TF_VAR_bucket_location=EU
 
 The expected address is `google_storage_bucket.existing` and its import ID is `my-project-id/my-existing-bucket`. [Google Cloud import guide](https://docs.cloud.google.com/docs/terraform/resource-management/import)
 
+Recovery checks the bucket's owning project through the provider. For resources such as Compute Engine networks, it can derive the full import ID from an evaluated resource project or a literal provider project.
+
 ### Azure resource group
 
 Authenticate using Azure CLI or your usual AzureRM credentials. Set the owning subscription ID and the resource group's existing name and location. The sample config disables resource provider auto-registration.
@@ -94,6 +96,8 @@ export TF_VAR_location=westeurope
 ```
 
 The expected address is `azurerm_resource_group.existing`. Azure returns the full `/subscriptions/<subscription-id>/resourceGroups/<group-name>` ID. [AzureRM resource group import](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/resource_group)
+
+Recovery can construct an ARM import ID when the resource names are known and the bound provider declares a literal `subscription_id`. With a provider subscription supplied through a variable or credentials, recovery uses the lookup through that provider.
 
 ### Run the cloud recovery
 

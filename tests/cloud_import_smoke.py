@@ -371,7 +371,7 @@ def write_coverage_fixture(config, cloud):
         automatic = {"aws_iam_role.existing": (ROLE, ROLE)}
     elif cloud == "gcp":
         resources = {"google_compute_network": {"existing": {
-            "name": GCP_NETWORK, "auto_create_subnetworks": False,
+            "name": GCP_NETWORK, "project": "${var.project_id}", "auto_create_subnetworks": False,
         }}}
         network_id = f"projects/{PROJECT}/global/networks/{GCP_NETWORK}"
         automatic = {"google_compute_network.existing": (network_id, network_id)}
@@ -443,6 +443,8 @@ def test_cloud(parent, cloud, scenario):
                     expected, manual = write_mixed_fixture(config, cloud, resource_type, base_name, override)
                 elif scenario == "coverage":
                     additional, manual = write_coverage_fixture(config, cloud)
+                    if cloud == "azure":
+                        settings["subscription_id"] = SUBSCRIPTION
                 elif scenario == "duplicate":
                     (config / "manual.tf.json").write_text(json.dumps({
                         "resource": {resource_type: {"explicit": {"bucket": base_name}}},
@@ -483,13 +485,13 @@ def test_cloud(parent, cloud, scenario):
             recovery = check(command, ROOT, environment, timeout=600)
             state_ids = {address: GROUPS_PATH + name if cloud == "azure" else name
                          for address, name in expected.items()}
+            derived_base = cloud == "aws" or (cloud == "azure" and scenario in {"coverage", "modules"})
+            source = "Derived" if derived_base else "Discovered"
             for address, state_id in state_ids.items():
                 import_id = f"{PROJECT}/{state_id}" if cloud == "gcp" else state_id
-                source = "Derived" if cloud == "aws" else "Discovered"
                 assert f"{source} {address} -> {import_id}" in recovery.splitlines(), recovery
             for address, (import_id, state_id) in additional.items():
-                source = "Derived" if cloud == "aws" else "Discovered"
-                assert f"{source} {address} -> {import_id}" in recovery.splitlines(), recovery
+                assert f"Derived {address} -> {import_id}" in recovery.splitlines(), recovery
                 state_ids[address] = state_id
             for address, (_, state_id) in manual.items():
                 assert not any(f"{source} {address} ->" in recovery for source in ("Derived", "Discovered")), recovery

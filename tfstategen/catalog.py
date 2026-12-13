@@ -1,6 +1,7 @@
-"""Provider-backed lookup rules, with import IDs distinct from lookup arguments."""
+"""Provider-backed lookup rules and deterministic import ID formats."""
 
 from dataclasses import dataclass, field
+import re
 
 
 @dataclass(frozen=True)
@@ -17,15 +18,32 @@ class ImportID:
     required: tuple[str, ...]
     separator: str = "/"
     optional: tuple[str, ...] = ()
+    template: str | None = None
+    provider_scope: str | None = None
 
     def derive(self, values: dict, unknown: dict) -> str | None:
         if any(unknown.get(name) for name in (*self.required, *self.optional)):
             return None
         parts = [values.get(name) for name in self.required]
         parts.extend(values[name] for name in self.optional if values.get(name) not in (None, ""))
-        if all(isinstance(part, str) and part.strip() and "\0" not in part for part in parts):
-            return self.separator.join(parts)
-        return None
+        if not all(isinstance(part, str) and part.strip() and "\0" not in part for part in parts):
+            return None
+        if self.template:
+            fields = dict(zip(self.required, parts))
+            if not all(IMPORT_SEGMENTS.get(key, PATH_SEGMENT).fullmatch(value) for key, value in fields.items()):
+                return None
+            return self.template.format(**fields)
+        return self.separator.join(parts)
+
+
+PROJECT_ID = r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
+PATH_SEGMENT = re.compile(r"[^/\x00-\x20\x7f]+")
+IMPORT_SEGMENTS = {
+    "project": re.compile(PROJECT_ID),
+    "project_id": re.compile(PROJECT_ID),
+    "subscription_id": re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE),
+    "key_ring": re.compile(rf"projects/{PROJECT_ID}/locations/[a-z0-9-]+/keyRings/[A-Za-z0-9_-]+"),
+}
 
 
 S3_BUCKET_IMPORTS = {
@@ -188,3 +206,47 @@ LOOKUPS = {
         }.items()
     },
 }
+
+
+def google_import(path: str, *fields: str) -> ImportID:
+    return ImportID(("project", *fields), template="projects/{project}/" + path, provider_scope="project")
+
+
+ARM_SUBSCRIPTION = "/subscriptions/{subscription_id}"
+ARM_GROUP = ARM_SUBSCRIPTION + "/resourceGroups/{resource_group_name}"
+
+
+IMPORT_IDS.update({
+    # Storage buckets still use the lookup that checks the bucket's owning project.
+    "google_project": ImportID(("project_id",), template="projects/{project_id}"),
+    "google_compute_network": google_import("global/networks/{name}", "name"),
+    "google_compute_subnetwork": google_import("regions/{region}/subnetworks/{name}", "region", "name"),
+    "google_compute_instance": google_import("zones/{zone}/instances/{name}", "zone", "name"),
+    "google_compute_disk": google_import("zones/{zone}/disks/{name}", "zone", "name"),
+    "google_compute_address": google_import("regions/{region}/addresses/{name}", "region", "name"),
+    "google_compute_global_address": google_import("global/addresses/{name}", "name"),
+    "google_service_account": google_import("serviceAccounts/{account_id}@{project}.iam.gserviceaccount.com", "account_id"),
+    "google_secret_manager_secret": google_import("secrets/{secret_id}", "secret_id"),
+    "google_kms_key_ring": google_import("locations/{location}/keyRings/{name}", "location", "name"),
+    "google_kms_crypto_key": ImportID(("key_ring", "name"), template="{key_ring}/cryptoKeys/{name}"),
+    "google_pubsub_topic": google_import("topics/{name}", "name"),
+    "google_pubsub_subscription": google_import("subscriptions/{name}", "name"),
+    "google_bigquery_dataset": google_import("datasets/{dataset_id}", "dataset_id"),
+    "google_sql_database_instance": google_import("instances/{name}", "name"),
+    "azurerm_resource_group": ImportID(("subscription_id", "name"),
+                                       template=ARM_SUBSCRIPTION + "/resourceGroups/{name}",
+                                       provider_scope="subscription_id"),
+    "azurerm_subnet": ImportID(
+        ("subscription_id", "resource_group_name", "virtual_network_name", "name"),
+        template=ARM_GROUP + "/providers/Microsoft.Network/virtualNetworks/{virtual_network_name}/subnets/{name}",
+        provider_scope="subscription_id",
+    ),
+    **{
+        resource_type: ImportID(
+            ("subscription_id", "resource_group_name", "name"),
+            template=ARM_GROUP + "/providers/" + lookup.arguments["type"] + "/{name}",
+            provider_scope="subscription_id",
+        )
+        for resource_type, lookup in LOOKUPS.items() if lookup.data_type == "azurerm_resources"
+    },
+})
