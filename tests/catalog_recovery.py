@@ -182,6 +182,8 @@ def run_case(work, cloud, resource_type, case, settings, rc, lock):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cloud", choices=PROVIDERS, help="Run just one provider's matrix")
+    parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"),
+                        help="Run one numbered shard of the sorted rules")
     parser.add_argument("types", nargs="*", help="Optional Terraform resource types")
     args = parser.parse_args()
     selected = set(args.types) or set(LOOKUPS)
@@ -191,15 +193,22 @@ def main():
         selected = {name for name in selected if name.startswith(PROVIDERS[args.cloud] + "_")}
     if not selected:
         parser.error("No discovery rules match the requested provider.")
+    if args.shard:
+        index, total = args.shard
+        if not 1 <= index <= total <= len(selected):
+            parser.error("--shard requires 1 <= INDEX <= TOTAL <= the number of selected rules.")
+        selected = set(sorted(selected)[index - 1::total])
     clouds = [cloud for cloud, provider in PROVIDERS.items()
               if any(resource_type.startswith(provider + "_") for resource_type in selected)]
     # Each recovery repeatedly starts a provider process. Limit the number of cases
     # competing for CPU on hosted runners while retaining parallelism on larger hosts.
     available_cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    workers = min(8, available_cpus, len(selected))
+    print(f"Running {len(selected)} discovery rules with {workers} workers", flush=True)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         rc, locks = init_mirror(work, clouds)
-        with ExitStack() as servers, ThreadPoolExecutor(max_workers=min(8, available_cpus)) as pool:
+        with ExitStack() as servers, ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {}
             http_servers = {}
             for cloud in clouds:

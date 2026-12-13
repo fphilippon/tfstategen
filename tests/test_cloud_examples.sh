@@ -3,13 +3,23 @@ set -eu
 umask 077
 
 clouds="aws gcp azure"
-if [ "${1:-}" = "--aws-stack" ]; then
-  if [ "$#" -ne 1 ]; then
-    echo "--aws-stack runs the stack by itself" >&2
-    exit 1
-  fi
-  clouds="aws"
-fi
+case "${1:-}" in
+  --aws-stack|--smoke)
+    if [ "$#" -ne 1 ]; then
+      echo "$1 must be used by itself" >&2
+      exit 1
+    fi
+    if [ "$1" = "--aws-stack" ]; then
+      clouds="aws"
+    fi
+    ;;
+  --cloud)
+    case "${2:-}" in
+      aws|gcp|azure) clouds="$2" ;;
+      *) echo "--cloud requires aws, gcp, or azure" >&2; exit 1 ;;
+    esac
+    ;;
+esac
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 assets=$(mktemp -d "$repo/.tfstategen-cloud.XXXXXXXX")
@@ -52,9 +62,10 @@ podman run --rm --network none --http-proxy=false \
     export PYTHONDONTWRITEBYTECODE=1
     python -m pip install -q --no-index --disable-pip-version-check --root-user-action=ignore \
       --find-links=/assets/wheels -r /repo/tests/requirements-cloud.txt
-    if [ "${1:-}" = "--aws-stack" ]; then
-      exec python /repo/tests/aws_stack_recovery.py
-    fi
+    case "${1:-}" in
+      --aws-stack) exec python /repo/tests/aws_stack_recovery.py ;;
+      --smoke) exec python /repo/tests/cloud_import_smoke.py ;;
+    esac
     python /repo/tests/catalog_recovery.py "$@"
     if [ "$#" -eq 0 ]; then
       python /repo/tests/aws_stack_recovery.py

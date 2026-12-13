@@ -473,14 +473,14 @@ def test_cloud(parent, cloud, scenario):
                 command.extend(["--imports", str(manifest), "--discover"])
             assert not state.exists()
             if mismatched_project or scenario == "duplicate":
-                result = run(command, ROOT, environment)
+                result = run(command, ROOT, environment, timeout=600)
                 assert result.returncode == 1, result.stdout + result.stderr
                 reason = "does not belong to the configured project" if mismatched_project else "match the same object"
                 assert reason in result.stderr, result.stderr
                 assert not state.exists()
                 print(f"PASS {cloud} {scenario}: {reason} check rejected recovery before publication", flush=True)
                 return
-            recovery = check(command, ROOT, environment)
+            recovery = check(command, ROOT, environment, timeout=600)
             state_ids = {address: GROUPS_PATH + name if cloud == "azure" else name
                          for address, name in expected.items()}
             for address, state_id in state_ids.items():

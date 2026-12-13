@@ -32,8 +32,20 @@ jobs:
       - run: terraform fmt -check -recursive examples
 
   cloud-mocks:
+    name: Cloud mocks (${{ matrix.suite.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - { name: AWS catalog 1, args: "--cloud aws --shard 1 3" }
+          - { name: AWS catalog 2, args: "--cloud aws --shard 2 3" }
+          - { name: AWS catalog 3, args: "--cloud aws --shard 3 3" }
+          - { name: GCP catalog, args: "--cloud gcp" }
+          - { name: Azure catalog, args: "--cloud azure" }
+          - { name: Smoke tests, args: "--smoke" }
+          - { name: Large AWS stack, args: "--aws-stack" }
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
@@ -42,4 +54,4 @@ jobs:
           terraform_wrapper: false
       - name: Install Podman if needed
         run: command -v podman || (sudo apt-get update && sudo apt-get install -y podman)
-      - run: sh tests/test_cloud_examples.sh
+      - run: sh tests/test_cloud_examples.sh ${{ matrix.suite.args }}

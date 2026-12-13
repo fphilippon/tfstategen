@@ -194,7 +194,7 @@ def recover_stack(work, rc, lock, settings, seed):
     recovery = run([
         sys.executable, "-m", "tfstategen", "recover", "--config-dir", str(config),
         "--imports", str(manifest), "--discover", "--verify",
-    ], ROOT, env, timeout=300)
+    ], ROOT, env, timeout=600)
     assert recovery.returncode in (0, 2), recovery.stdout + recovery.stderr
 
     check(["terraform", "init", "-input=false", "-no-color"], config, env)

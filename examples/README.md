@@ -112,7 +112,7 @@ For a mixed stack, add `--imports path/to/imports.local.json --discover` to the 
 
 Run `sh tests/test_cloud_examples.sh` for the pinned provider schema checks and mocked recoveries. The suite covers all catalog rules and stacks with dependencies such as an Azure virtual network that needs its resource group.
 
-Use `--cloud aws`, `--cloud gcp`, `--cloud azure`, or specific Terraform resource types to narrow the catalog matrix. The Lambda, DB instance, and Secrets Manager fixtures use narrowly scoped lifecycle rules for deployment settings their provider read APIs cannot recover.
+Use `--cloud aws`, `--cloud gcp`, `--cloud azure`, or specific Terraform resource types to narrow the catalog matrix. CI splits the AWS catalog into three groups. Run `sh tests/test_cloud_examples.sh --cloud aws --shard 1 3` for the first group or `sh tests/test_cloud_examples.sh --smoke` for the cross-cloud smoke tests. The Lambda, DB instance, and Secrets Manager fixtures use narrowly scoped lifecycle rules for deployment settings their provider read APIs cannot recover.
 
 ## Reconcile unresolved resources
 
