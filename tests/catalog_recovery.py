@@ -167,7 +167,7 @@ def run_case(work, cloud, resource_type, case, settings, rc, lock):
     address = resource_type + ".fixture"
     output = check([
         sys.executable, "-m", "tfstategen", "recover", "--config-dir", str(config), "--verify",
-    ], ROOT, env)
+    ], ROOT, env, timeout=300)
     assert f"Discovered {address} -> {case.import_id}" in output.splitlines(), output
     assert "Verified refreshed Terraform plan has no changes" in output.splitlines(), output
     check(["terraform", "init", "-input=false", "-no-color"], config, env)
@@ -193,10 +193,13 @@ def main():
         parser.error("No discovery rules match the requested provider.")
     clouds = [cloud for cloud, provider in PROVIDERS.items()
               if any(resource_type.startswith(provider + "_") for resource_type in selected)]
+    # Each recovery repeatedly starts a provider process. Limit the number of cases
+    # competing for CPU on hosted runners while retaining parallelism on larger hosts.
+    available_cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         rc, locks = init_mirror(work, clouds)
-        with ExitStack() as servers, ThreadPoolExecutor(max_workers=8) as pool:
+        with ExitStack() as servers, ThreadPoolExecutor(max_workers=min(8, available_cpus)) as pool:
             futures = {}
             http_servers = {}
             for cloud in clouds:
