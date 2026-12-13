@@ -40,6 +40,18 @@ rmdir "$check_dir"
 
 Expected address is `terraform_data.marker["production"]`.
 
+## Large AWS stack with Moto
+
+```sh
+sh tests/test_cloud_examples.sh --aws-stack
+```
+
+The [stack's main.tf](aws-stack/main.tf) configures private subnets, EC2 workers with encrypted volumes and IMDSv2, IAM policies and instance profiles, S3 bucket settings, SQS dead-letter routing, DynamoDB indexes and TTL, and log groups with retention. It uses resource references, dynamic blocks, `count`, and `for_each`.
+
+The [test](../tests/aws_stack_recovery.py) seeds existing objects with boto3 and starts recovery without any Terraform state. It combines AWS API discovery with explicit IDs for S3 child resources and the IAM role policy attachment. It checks every recovered address and ID, the root outputs, and a refreshed plan that exits 0. It then changes the queue visibility timeout in Moto and checks that a refreshed plan exits 2, proposes only that update, and preserves both the candidate and the queue's current setting.
+
+To adapt the test for your own configuration, copy your Terraform root and provider lock file to a test fixture. Seed Moto independently with the names, attributes, and relationships described by your Terraform inputs. Pass fixture-generated inputs, such as the AMI ID, and supply explicit import IDs for types outside the discovery catalog. Route each AWS service to Moto using the test provider override. This runner uses fake credentials and a container with external networking disabled during recovery. If a provider read is missing from Moto, extend the mock response for that API so the refreshed plan can check the corresponding configuration.
+
 ## Cloud examples
 
 Use an existing resource and authenticate for the account, project, or subscription that owns it. Set the same Terraform variables as the existing deployment. tfstategen reads the object through the configured provider and derives its import ID from the lookup. These samples pin provider versions for reproducibility.
@@ -55,6 +67,8 @@ export TF_VAR_bucket_name=my-existing-bucket
 ```
 
 The expected address is `aws_s3_bucket.existing` and the import ID is the bucket name. Separate Terraform resources such as bucket policies need explicit import entries. [AWS S3 bucket import](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket)
+
+For cross-account access, verify the bucket against the known owner with `aws s3api head-bucket --bucket BUCKET --expected-bucket-owner ACCOUNT_ID`. [AWS HeadBucket reference](https://docs.aws.amazon.com/cli/latest/reference/s3api/head-bucket.html)
 
 ### Google Cloud Storage bucket
 
@@ -92,8 +106,23 @@ sh tests/test_live_examples.sh "$cloud"
 
 To keep and inspect the candidate, run `python3 -m tfstategen recover --config-dir "examples/$cloud" --verify`. It exits 0 for no changes, 2 for proposed changes, or 1 for an error.
 
-The same recovery command discovers supported resources inside nested modules, including indexed addresses such as `module.tenant["west"].module.shard[0].aws_s3_bucket.keyed["logs"]`. Configure providers in the root module and let child modules inherit them or pass aliases through the module's `providers` map.
+The same recovery command discovers supported resources inside nested modules, including indexed addresses such as `module.tenant["west"].module.shard[0].aws_s3_bucket.keyed["logs"]`. Configure providers in the root module and let child modules inherit them or pass aliases through the module's `providers` map. Legacy modules that declare their own provider configurations may need explicit IDs.
 
 For a mixed stack, add `--imports path/to/imports.local.json --discover` to the recovery command. Use the manifest for resources such as S3 bucket versioning or an Azure management lock. The recovery retries dependent imports after resolving their prerequisites.
 
 Run `sh tests/test_cloud_examples.sh` for the pinned provider schema checks and mocked recoveries. The suite covers all catalog rules and stacks with dependencies such as an Azure virtual network that needs its resource group.
+
+Use `--cloud aws`, `--cloud gcp`, `--cloud azure`, or specific Terraform resource types to narrow the catalog matrix. The Lambda, DB instance, and Secrets Manager fixtures use narrowly scoped lifecycle rules for deployment settings their provider read APIs cannot recover.
+
+## Reconcile unresolved resources
+
+1. Add `--reconciliation-report unresolved.json` to your recovery command. If recovery is blocked, the report lists unresolved addresses and matching hints, including prerequisites Terraform can identify when instance keys are unknown.
+2. Prepare `inventory.json` with confirmed IDs. Use a `resources` array with `terraform_type`, `name`, and `import_id` fields. The same format can hold records from [TerraMig](https://github.com/fphilippon/TerraMig).
+3. Generate a draft, review the entries, and merge the confirmed matches into your import manifest.
+
+```sh
+tfstategen reconcile --report unresolved.json \
+  --inventory inventory.json --output suggested-imports.json
+```
+
+By default, reconciliation drafts entries from exact inventory matches. To have an authenticated AI CLI review shortlisted candidates, add `--ai-command 'codex exec --ephemeral --sandbox read-only --skip-git-repo-check -'`. The command receives resource addresses and names and can select only supplied candidates. Review its draft before using it.

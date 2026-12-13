@@ -2,6 +2,15 @@
 set -eu
 umask 077
 
+clouds="aws gcp azure"
+if [ "${1:-}" = "--aws-stack" ]; then
+  if [ "$#" -ne 1 ]; then
+    echo "--aws-stack runs the stack by itself" >&2
+    exit 1
+  fi
+  clouds="aws"
+fi
+
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 assets=$(mktemp -d "$repo/.tfstategen-cloud.XXXXXXXX")
 trap 'rm -rf "$assets"' EXIT
@@ -23,7 +32,7 @@ release="https://releases.hashicorp.com/terraform/$version"
 )
 
 touch "$assets/mirror.rc"
-for cloud in aws gcp azure; do
+for cloud in $clouds; do
   env -i "PATH=$PATH" "TF_CLI_CONFIG_FILE=$assets/mirror.rc" CHECKPOINT_DISABLE=1 \
     terraform -chdir="$repo/examples/$cloud" providers mirror \
     "-platform=linux_$architecture" "$assets/mirror"
@@ -43,8 +52,12 @@ podman run --rm --network none --http-proxy=false \
     export PYTHONDONTWRITEBYTECODE=1
     python -m pip install -q --no-index --disable-pip-version-check --root-user-action=ignore \
       --find-links=/assets/wheels -r /repo/tests/requirements-cloud.txt
+    if [ "${1:-}" = "--aws-stack" ]; then
+      exec python /repo/tests/aws_stack_recovery.py
+    fi
     python /repo/tests/catalog_recovery.py "$@"
     if [ "$#" -eq 0 ]; then
+      python /repo/tests/aws_stack_recovery.py
       python /repo/tests/cloud_import_smoke.py
     fi
   ' sh "$@"

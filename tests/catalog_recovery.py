@@ -93,13 +93,13 @@ def catalog_api(cloud):
 
 
 @contextmanager
-def aws_api():
+def aws_api(seed=None):
     from moto.server import DomainDispatcherApplication, create_backend_app
     from werkzeug.serving import make_server
-    from catalog_aws import aws_cases, with_rds_write_forwarding
+    from catalog_aws import aws_cases, with_rds_write_forwarding, with_sqs_redrive_json
 
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
-    app = with_rds_write_forwarding(DomainDispatcherApplication(create_backend_app))
+    app = with_sqs_redrive_json(with_rds_write_forwarding(DomainDispatcherApplication(create_backend_app)))
     server = make_server("127.0.0.1", 0, app, threaded=True)
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
@@ -112,7 +112,7 @@ def aws_api():
             "s3", "iam", "ec2", "kms", "logs", "sqs", "sns", "secretsmanager", "dynamodb",
             "lambda", "ecr", "ecs", "elbv2", "efs", "eks", "rds", "cloudwatch", "sts",
         )}
-        yield settings, aws_cases(endpoint)
+        yield settings, (seed or aws_cases)(endpoint)
     finally:
         server.shutdown()
         worker.join()

@@ -39,11 +39,31 @@ def with_rds_write_forwarding(app):
     return handle
 
 
+def with_sqs_redrive_json(app):
+    """Return compact SQS redrive policy strings for the AWS provider."""
+    def handle(environ, start_response):
+        if environ.get("HTTP_X_AMZ_TARGET") != "AmazonSQS.GetQueueAttributes":
+            return app(environ, start_response)
+        response = Response.from_app(app, environ)
+        if response.status_code == 200:
+            data = response.get_json(force=True)
+            attributes = data.get("Attributes", {})
+            if policy := attributes.get("RedrivePolicy"):
+                attributes["RedrivePolicy"] = json.dumps(json.loads(policy), separators=(",", ":"), sort_keys=True)
+                response.set_data(json.dumps(data))
+        return response(environ, start_response)
+    return handle
+
+
+def aws_client(endpoint, service):
+    return boto3.client(service, endpoint_url=endpoint, region_name=REGION,
+                        aws_access_key_id="fixture", aws_secret_access_key="fixture",
+                        config=Config(connect_timeout=3, read_timeout=8, retries={"total_max_attempts": 2}))
+
+
 def aws_cases(endpoint):
     def api(service):
-        return boto3.client(service, endpoint_url=endpoint, region_name=REGION,
-                            aws_access_key_id="fixture", aws_secret_access_key="fixture",
-                            config=Config(connect_timeout=3, read_timeout=8, retries={"total_max_attempts": 2}))
+        return aws_client(endpoint, service)
 
     cases = {}
 

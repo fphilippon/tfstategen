@@ -232,12 +232,12 @@ def provider_settings(cloud, server):
     }, {"subscription_id": SUBSCRIPTION, "resource_group_name": GROUP, "location": "westeurope"}
 
 
-def run(command, cwd, environment):
-    return subprocess.run(command, cwd=cwd, env=environment, capture_output=True, text=True, timeout=120)
+def run(command, cwd, environment, *, timeout=120):
+    return subprocess.run(command, cwd=cwd, env=environment, capture_output=True, text=True, timeout=timeout)
 
 
-def check(command, cwd, environment):
-    result = run(command, cwd, environment)
+def check(command, cwd, environment, *, timeout=120):
+    result = run(command, cwd, environment, timeout=timeout)
     if result.returncode:
         raise RuntimeError(f"{' '.join(map(str, command))} returned {result.returncode}\n{result.stdout}{result.stderr}")
     return result.stdout
