@@ -411,6 +411,53 @@ def assert_catalog(provider, config, environment):
     print(f"PASS {provider}: {count} lookup rules match the pinned provider schema", flush=True)
 
 
+def assert_report(command, config, environment, state, cloud, resource_type, base_name):
+    address = f"{resource_type}.existing"
+    import_id = {"aws": base_name, "gcp": f"{PROJECT}/{base_name}",
+                 "azure": GROUPS_PATH + base_name}[cloud]
+    checkpoint = config / "recovery-report.json"
+    blocker = config / "blocker.tf.json"
+    blocker.write_text(json.dumps({"resource": {"terraform_data": {"unresolved": {}}}}))
+    result = run([*command, "--recovery-report", str(checkpoint)], ROOT, environment, timeout=600)
+    assert result.returncode == 1, result.stdout + result.stderr
+    report = json.loads(checkpoint.read_text())
+    assert report["status"] == "blocked" and report["drift"] is None, report
+    source = "derived" if cloud == "aws" else "discovered"
+    assert report["resources"][address] == {
+        "import_id": import_id, "source": source, "status": "imported",
+    }, report
+    assert report["resources"]["terraform_data.unresolved"]["status"] == "unresolved", report
+    assert not state.exists()
+
+    manifest = config / "imports.local.json"
+    manifest.write_text(json.dumps([{"address": "terraform_data.unresolved", "id": "reviewed-id"}]))
+    resumed = [*command, "--resume", str(checkpoint), "--imports", str(manifest)]
+    recovery = check(resumed, ROOT, environment, timeout=600)
+    assert f" {address} ->" not in recovery, recovery
+    report = json.loads(checkpoint.read_text())
+    assert report["status"] == "complete" and report["drift"] == [], report
+    assert report["resources"][address]["source"] == source, report
+    assert report["resources"]["terraform_data.unresolved"] == {
+        "import_id": "reviewed-id", "source": "manual", "status": "imported",
+    }, report
+    assert state.exists()
+
+    override_path = config / "mock_override.tf.json"
+    override = json.loads(override_path.read_text())
+    attribute = "labels" if cloud == "gcp" else "tags"
+    override["resource"] = {resource_type: {"existing": {attribute: {"environment": "drift-fixture"}}}}
+    override_path.write_text(json.dumps(override))
+    drift_state = config / "drift.tfstate"
+    result = run([*resumed, "--output", str(drift_state)], ROOT, environment, timeout=600)
+    assert result.returncode == 2, result.stdout + result.stderr
+    report = json.loads(checkpoint.read_text())
+    assert report["status"] == "drift" and drift_state.exists(), report
+    assert any(row["address"] == address and row["actions"] == ["update"]
+               and attribute in row["changed_attributes"] for row in report["drift"]), report
+    assert "drift-fixture" not in checkpoint.read_text()
+    print(f"PASS {cloud} report: blocked recovery, resumed no-change state, and recorded drift", flush=True)
+
+
 def test_cloud(parent, cloud, scenario):
     resource_type, base_name, attributes = {
         "aws": ("aws_s3_bucket", AWS_BUCKET, {"region": "eu-west-1"}),
@@ -446,10 +493,17 @@ def test_cloud(parent, cloud, scenario):
                     if cloud == "azure":
                         settings["subscription_id"] = SUBSCRIPTION
                 elif scenario == "duplicate":
+                    settings_by_cloud = {
+                        "aws": ({"bucket": base_name}, base_name, base_name),
+                        "gcp": ({"name": base_name, "location": "EU"}, f"{PROJECT}/{base_name}", base_name),
+                        "azure": ({"name": base_name, "location": "westeurope"},
+                                  GROUPS_PATH + base_name, GROUPS_PATH + base_name),
+                    }
+                    arguments, import_id, state_id = settings_by_cloud[cloud]
                     (config / "manual.tf.json").write_text(json.dumps({
-                        "resource": {resource_type: {"explicit": {"bucket": base_name}}},
+                        "resource": {resource_type: {"explicit": arguments}},
                     }))
-                    manual[f"{resource_type}.explicit"] = (base_name, base_name)
+                    manual[f"{resource_type}.explicit"] = (import_id, state_id)
                 (config / "mock_override.tf.json").write_text(json.dumps(override))
             server.resource_names = set(expected.values())
             if cloud == "aws":
@@ -474,12 +528,24 @@ def test_cloud(parent, cloud, scenario):
                 ]))
                 command.extend(["--imports", str(manifest), "--discover"])
             assert not state.exists()
+            if scenario == "report":
+                assert_report(command, config, environment, state, cloud, resource_type, base_name)
+                return
+            if scenario == "duplicate":
+                checkpoint = config / "recovery-report.json"
+                command.extend(["--recovery-report", str(checkpoint)])
             if mismatched_project or scenario == "duplicate":
                 result = run(command, ROOT, environment, timeout=600)
                 assert result.returncode == 1, result.stdout + result.stderr
                 reason = "does not belong to the configured project" if mismatched_project else "match the same object"
                 assert reason in result.stderr, result.stderr
                 assert not state.exists()
+                if scenario == "duplicate":
+                    report = json.loads(checkpoint.read_text())
+                    assert report["status"] == "blocked", report
+                    assert len(report["resources"]) == 2, report
+                    assert all(row["status"] == "ambiguous" and row["candidate_ids"]
+                               and row["related_addresses"] for row in report["resources"].values()), report
                 print(f"PASS {cloud} {scenario}: {reason} check rejected recovery before publication", flush=True)
                 return
             recovery = check(command, ROOT, environment, timeout=600)
@@ -520,9 +586,9 @@ def main():
         parent = Path(directory)
         (parent / "terraform.rc").write_text(f'provider_installation {{\n filesystem_mirror {{ path = "{ASSETS / "mirror"}" }}\n}}\n')
         failures = []
-        scenarios = [(cloud, scenario) for scenario in ("coverage", "mixed", "root", "modules")
+        scenarios = [(cloud, scenario) for scenario in ("report", "duplicate", "coverage", "mixed", "root", "modules")
                      for cloud in ("aws", "gcp", "azure")]
-        scenarios.extend([("aws", "duplicate"), ("gcp", "wrong-project")])
+        scenarios.append(("gcp", "wrong-project"))
         for cloud, scenario in scenarios:
             try:
                 test_cloud(parent, cloud, scenario)

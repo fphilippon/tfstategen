@@ -87,6 +87,26 @@ Explicit IDs take precedence. With a manifest, `--discover` enables derivation a
 
 Terraform also loads automatic variable files and `TF_VAR_*` environment variables.
 
+## Save and resume a recovery
+
+1. Start a recovery with a checkpoint. This also enables verification.
+
+   ```sh
+   tfstategen recover --config-dir /path/to/infra \
+     --recovery-report recovery-report.json
+   ```
+
+2. Review the JSON report. Each resource is keyed by its Terraform address and shows its proposed import ID, source (`derived`, `discovered`, or `manual`), and status. Ambiguous entries show candidate IDs when the provider supplies them. The `drift` field lists Terraform plan actions and changed attribute names. It is `null` before verification and empty after verification finds no changes. The report omits before and after values.
+
+3. Supply reviewed IDs for unresolved or ambiguous resources and resume.
+
+   ```sh
+   tfstategen recover --config-dir /path/to/infra \
+     --resume recovery-report.json --imports imports.local.json
+   ```
+
+Use the same workspace, variables, and provider accounts when resuming. tfstategen replays saved proposals and successful IDs into a fresh temporary state. It then retries automatic matching if discovery was enabled in the original run or you pass `--discover`. Manifest IDs override saved proposals. Use a fresh `--output` path if a previous attempt published a candidate. Keep the report private because it contains infrastructure identifiers.
+
 ## Review and restore
 
 Inspect the addresses with `terraform state list -state=/path/to/infra/recovered.tfstate`. If verification reports proposed changes, review a refreshed plan against the candidate in a local-backend copy of the deployment.
@@ -97,7 +117,7 @@ Imports recover what providers can read. Historical lineage, serial history, and
 
 ## Examples and tests
 
-- [Cloud examples](examples/README.md#cloud-examples) walk through AWS, Google Cloud, and Azure recovery.
+- [Cloud examples](examples/README.md#cloud-examples) walk through AWS, Google Cloud, and Azure recovery. Their mock smoke tests cover checkpoints, resumed recovery, and drift on all three clouds.
 - [Large AWS stack](examples/README.md#large-aws-stack-with-moto) recovers 22 linked resource instances without a manifest, verifies a no-change plan, and detects deliberate drift.
 
 | Run | Command |

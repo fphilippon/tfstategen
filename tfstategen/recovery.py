@@ -11,6 +11,7 @@ from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 from .catalog import IMPORT_IDS, LOOKUPS, S3_BUCKET_IMPORTS, ImportID
+from .report import RecoveryReport
 
 INSTANCE_KEY = re.compile(r'\[(?:[0-9]+|"(?:[^"\\]|\\.)*")\]')
 GRAPH_EDGE = re.compile(r'^\s*("(?:[^"\\]|\\.)*") -> ("(?:[^"\\]|\\.)*")')
@@ -39,6 +40,13 @@ class RecoveryBlocked(RecoveryError):
 
 class VerificationChanges(RecoveryError):
     """Terraform proposed changes and the candidate was saved for review."""
+
+
+class AmbiguousBinding(RecoveryError):
+    def __init__(self, first, second, import_id):
+        self.addresses = (first, second)
+        self.import_id = import_id
+        super().__init__(f"Multiple Terraform addresses match the same object at {first} and {second}.")
 
 
 @dataclass(frozen=True)
@@ -206,7 +214,7 @@ def discovery_identity(resource_type: str, import_id: str, scope: str = "") -> t
 def register_identity(identities: dict, identity: tuple[str, str, str], address: str) -> None:
     other = identities.setdefault(identity, address)
     if other != address:
-        raise RecoveryError(f"Multiple Terraform addresses match the same object at {other} and {address}.")
+        raise AmbiguousBinding(other, address, identity[1])
 
 
 def uses_aws_arn(resource_type: str) -> bool:
@@ -301,7 +309,7 @@ def derive_import_id(rule: ImportID, values: dict, unknown: dict, declaration: d
 
 def discover_imports(
     terraform: str, root: Path, state: Path, environment: dict[str, str], variables: list[str],
-    imported: dict, reserved: set[str],
+    imported: dict, reserved: set[str], report: RecoveryReport | None = None,
 ) -> tuple[list[AutomaticImport], list[dict]]:
     def plan(label: str, targets: list[str] | None = None) -> dict:
         return plan_state(terraform, root, state, environment, variables,
@@ -390,6 +398,8 @@ def discover_imports(
             import_id = (derive_import_id(rule, values, unknown, declaration, providers.get(provider_key, {}))
                          if isinstance(unknown, dict) else None)
             if import_id:
+                if report:
+                    report.propose(address, import_id, "derived")
                 register_identity(identities, discovery_identity(resource_type, import_id, provider_key), address)
                 imports.append(AutomaticImport(address, import_id, derived=True))
                 continue
@@ -426,6 +436,8 @@ def discover_imports(
         result = {
             "id": "${" + lookup.identity.format(ref=reference) + "}",
         }
+        if data_type == "azurerm_resources":
+            result["candidate_ids"] = f"${{[for item in {reference}.resources : item.id]}}"
         if uses_aws_arn(resource_type):
             result["arn"] = f"${{{reference}.arn}}"
         if resource_type == "google_storage_bucket":
@@ -462,8 +474,11 @@ def discover_imports(
                 address, resource_type, _, _, _, hint, _ = batch[0]
                 summary = re.search(r"(?m)Error:\s*([^\n]+)", str(error))
                 reason = summary[1] if summary else "provider lookup failed"
-                issues.append(record_issue(address, resource_type,
-                              f"Discovery for {address}: {reason}", hint))
+                issue = record_issue(address, resource_type, f"Discovery for {address}: {reason}", hint)
+                issue["report_reason"] = "Provider lookup failed."
+                if re.search(r"multiple|more than one|ambiguous", reason, re.IGNORECASE):
+                    issue.update(status="ambiguous", report_reason="Provider lookup found multiple matches.")
+                issues.append(issue)
             else:
                 middle = len(batch) // 2
                 resolve(batch[:middle])
@@ -489,9 +504,14 @@ def discover_imports(
             else:
                 import_id = None
         if not isinstance(import_id, str) or not import_id:
-            issues.append(record_issue(address, resource_type,
-                          f"The provider did not return exactly one import ID for {address}.", hint))
+            issue = record_issue(address, resource_type,
+                                 f"The provider did not return exactly one import ID for {address}.", hint)
+            if len(candidates := resource.get("candidate_ids", [])) > 1:
+                issue.update(status="ambiguous", candidate_ids=sorted(candidates))
+            issues.append(issue)
             continue
+        if report:
+            report.propose(address, import_id, "discovered")
         identity = discovery_identity(resource_type, resource.get("arn") or import_id, provider_key)
         register_identity(identities, identity, address)
         imports.append(AutomaticImport(address, import_id))
@@ -534,6 +554,7 @@ def import_prerequisite(
 
 def verify_candidate(
     terraform: str, root: Path, state: Path, environment: dict[str, str], variables: list[str],
+    report: RecoveryReport | None = None,
 ) -> bool:
     bindings = inspect_state(terraform, root, environment, state)
     refresh_path = state.parent / "refresh-only.tfplan"
@@ -543,6 +564,11 @@ def verify_candidate(
         "State refresh plan", ok=(0, 2),
     )
     if refresh.returncode == 2:
+        if report is not None:
+            report.record_drift(json.loads(run_terraform(
+                terraform, root, environment, ["show", "-json", str(refresh_path)], "Refresh inspection"
+            )), refresh_only=True)
+            report.save()
         # A saved refresh-only plan updates the isolated local state, including outputs.
         run_terraform(terraform, root, environment, [
             "apply", "-input=false", "-no-color", f"-state={state}", str(refresh_path),
@@ -553,10 +579,23 @@ def verify_candidate(
             for address, item in bindings.items()
         ):
             raise RecoveryError("Refreshing the candidate changed the imported resource bindings.")
-    verification = terraform_process(
-        terraform, root, environment, plan_args, "Refreshed verification plan", ok=(0, 2),
-    )
+    verification_path = state.parent / "verification.tfplan"
+    if report is not None:
+        plan_args.append(f"-out={verification_path}")
+    verification = terraform_process(terraform, root, environment, plan_args,
+                                     "Refreshed verification plan", ok=(0, 2))
+    if report is not None:
+        report.record_drift(json.loads(run_terraform(
+            terraform, root, environment, ["show", "-json", str(verification_path)], "Verification inspection"
+        )))
     return verification.returncode == 0
+
+
+def check_output(output: Path) -> None:
+    if output.exists() or output.is_symlink():
+        raise RecoveryError(f"Output already exists: {output}")
+    if not output.parent.is_dir():
+        raise RecoveryError(f"Output directory does not exist: {output.parent}")
 
 
 def recover(
@@ -570,13 +609,11 @@ def recover(
     discover: bool = False,
     verify: bool = False,
     on_automatic_import: Callable[[AutomaticImport], None] | None = None,
+    report: RecoveryReport | None = None,
 ) -> list[tuple[str, str]]:
     if not config.is_dir() or not config.is_relative_to(project):
         raise RecoveryError("The Terraform configuration must be a directory inside the project.")
-    if output.exists() or output.is_symlink():
-        raise RecoveryError(f"Output already exists: {output}")
-    if not output.parent.is_dir():
-        raise RecoveryError(f"Output directory does not exist: {output.parent}")
+    check_output(output)
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", workspace):
         raise RecoveryError(f"Invalid Terraform workspace name: {workspace!r}")
 
@@ -584,6 +621,14 @@ def recover(
     if terraform is None:
         raise RecoveryError("Terraform was not found on PATH.")
     terraform = os.path.abspath(terraform)
+
+    manual = imports or []
+    pending = {**(report.imports if report else {}), **dict(manual)}
+    replayed = list(pending.items())
+    if report:
+        for address, import_id in manual:
+            report.propose(address, import_id, "manual")
+        report.save()
 
     with tempfile.TemporaryDirectory(prefix="tfstategen-") as directory:
         scratch = Path(directory).resolve()
@@ -632,8 +677,6 @@ def recover(
                     raise
             return None
 
-        manual = imports or []
-        pending = dict(manual)
         automatic = []
         while True:
             progressed = False
@@ -646,12 +689,17 @@ def recover(
                 else:
                     del pending[address]
                     progressed = True
+                    if report:
+                        report.resources[address]["status"] = "imported"
+                        report.save()
             if discover or imports is None:
                 imported = inspect_state(terraform, root, environment, state)
                 ready, discovery_issues = discover_imports(
-                    terraform, root, state, environment, variables, imported, set(pending)
+                    terraform, root, state, environment, variables, imported, set(pending), report
                 )
                 issues.extend(discovery_issues)
+                if report:
+                    report.issues(discovery_issues)
                 for entry in ready:
                     address = entry.address
                     blocked = import_entry(address, entry.import_id)
@@ -661,13 +709,18 @@ def recover(
                     else:
                         automatic.append(entry)
                         progressed = True
+                        if report:
+                            report.resources[address]["status"] = "imported"
+                            report.save()
                 if not imported and not progressed and not issues:
                     raise RecoveryError("No managed resource instances were found for discovery.")
             if not pending and not issues:
                 break
             if not progressed:
+                if report:
+                    report.issues(issues)
                 raise RecoveryBlocked(issues)
-        recovered = manual + [(entry.address, entry.import_id) for entry in automatic]
+        recovered = replayed + [(entry.address, entry.import_id) for entry in automatic]
 
         if any(entry.derived for entry in automatic):
             # Provider ARNs can reveal duplicate bindings through different aliases
@@ -684,7 +737,7 @@ def recover(
         missing = {address for address, _ in recovered} - set(listed.splitlines())
         if missing:
             raise RecoveryError("Addresses missing from generated state: " + ", ".join(sorted(missing)))
-        clean = not verify or verify_candidate(terraform, root, state, environment, variables)
+        clean = not verify or verify_candidate(terraform, root, state, environment, variables, report)
         publish_state(state, output)
         if not clean:
             raise VerificationChanges(f"Refreshed plan proposes changes. Candidate saved for review at {output}")

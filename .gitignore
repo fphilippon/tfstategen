@@ -14,3 +14,4 @@ crash.log
 crash.*.log
 imports.local.json
 .tfstategen-cloud.*/
+recovery-report.json
